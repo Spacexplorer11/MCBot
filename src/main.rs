@@ -260,7 +260,7 @@ fn main() -> io::Result<()> {
                                 .unit(Unit::Millisecond)
                                 .capture();
                             let processing_start = std::time::Instant::now();
-                            let ctx = SlackMessageContext::new(&client, &bot_token, &channel_id, &user_id, response_url.as_deref());
+                            let ctx = SlackMessageContext::new(&client, &bot_token, &channel_id, &user_id, thread_ts.as_deref());
 
                             match recipe_data
                                 .process_recipe(
