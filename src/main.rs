@@ -4,6 +4,7 @@ pub mod handlers;
 pub mod helpers;
 
 use crate::Task::{Recipe, Subscriptions, UpdateDMs};
+use crate::handlers::events::{SlackEvent, UsefulUsernames};
 use axum::{
     body::Body,
     extract::Request,
@@ -66,9 +67,7 @@ pub enum Task {
         parent_span: Option<TransactionOrSpan>,
     },
     UpdateDMs {
-        people: Vec<String>,
-        joining: bool,
-        slack_and_mc: (String, String),
+        event: SlackEvent,
         bot_token: Arc<str>,
         queued_at: std::time::Instant,
         hub: Arc<Hub>,
@@ -474,9 +473,7 @@ already_reported = true, ?error, "An error occurred fetching and building the mo
                         }
 
                         UpdateDMs {
-                            people,
-                            joining,
-                            slack_and_mc,
+                            event,
                             bot_token,
                             queued_at,
                             hub: _,
@@ -491,49 +488,182 @@ already_reported = true, ?error, "An error occurred fetching and building the mo
                             );
                             Hub::current().configure_scope(|scope| scope.set_span(Some(transaction.clone().into())));
                             let _txn_guard = FinishTransactionOnDrop(Some(transaction));
-
                             distribution("task.queue.delay", queued_at.elapsed().as_millis() as f64)
                                 .unit(Unit::Millisecond)
                                 .capture();
-                            let text_to_send = if joining {
-                                format!("Your friend <@{}> ({}) just joined the hackclub minecraft server!", slack_and_mc.0, slack_and_mc.1)
-                            } else {
-                                format!("Your friend <@{}> ({}) just left the hackclub minecraft server!", slack_and_mc.0, slack_and_mc.1)
-                            };
 
-                            let mut set = JoinSet::new();
+                            match event.username {
+                                UsefulUsernames::Join | UsefulUsernames::Leave => {
+                                    let text = event.text.split_ascii_whitespace().map(|part| part.to_string()).collect::<Vec<String>>();
 
-                            if people.len() > 1 {
-                                for person in people {
-                                    let client = client.clone();
-                                    let bot_token = bot_token.clone();
-                                    let text_to_send = text_to_send.clone();
-                                    set.spawn(
-                                        async move {
-                                            send_dm(&client, &bot_token, &person, &text_to_send).await
-                                        }
-                                        .bind_hub(Hub::current()),
+                                    let username = text.first().expect("This is a deterministic message. If this has changed then that is requires immediate attention.").replace('*', "");
+                                    let joining = event.text.contains("joined");
+
+                                    debug!(timestamp = %event.ts, %username, joining, "Processing join/leave notification, looking up subscriber's slack id");
+
+                                    let query_start = std::time::Instant::now();
+                                    let user_lookup_result = query!(
+                                        "SELECT * FROM users WHERE $1 = ANY(mc_usernames)",
+                                        username
+                                    )
+                                        .fetch_optional(&sqlx_pool)
+                                        .await;
+                                    logging::record_db_query_metric(
+                                        "users_lookup_by_mc_username_join_leave",
+                                        query_start,
+                                        if user_lookup_result.is_ok() { "ok" } else { "error" },
                                     );
-                                }
-
-                                while let Some(result) = set.join_next().await {
-                                    if let Ok(result) = result {
-                                        if let Err(error) = result {
+                                    let slack_id = match user_lookup_result
+                                    {
+                                        Ok(row) => {
+                                            if let Some(row) = row {
+                                                row.slack_id
+                                            } else {
+                                                debug!(timestamp=%event.ts, text=%event.text, ?username, "The user for join/leave row could not be found. This is likely expected because... not everyone is in the database.");
+                                                return
+                                            }
+                                        },
+                                        Err(error) => {
+                                            let error = anyhow::Error::from(error);
                                             capture_anyhow(&error);
-                                            error!(already_reported = true, ?error, "MANUAL APOLOGY REQUIRED! AN ERROR OCCURRED WHEN SENDING THE UPDATE DM");
-                                        } else {
-                                            info!("Update DM successfully sent!");
+                                            error!(already_reported = true, ?error, timestamp=%event.ts, text=%event.text, ?username, "MANUAL APOLOGY REQUIRED. AN ERROR OCCURRED WHEN FETCHING THE ROW FOR THE JOIN/LEAVE FROM THE DATABASE.");
+                                            return
+                                        }
+                                    };
+
+                                    debug!(timestamp = %event.ts, %username, %slack_id, "Found subscriber's slack id, looking up active subscriptions");
+
+                                    let query_start = std::time::Instant::now();
+                                    let subscribed_people_result = query!(
+                                        "SELECT *
+                                        FROM subscriptions
+                                        WHERE target_id = $1
+                                          AND active = true;",
+                                        slack_id
+                                    )
+                                        .fetch_all(&sqlx_pool)
+                                        .await;
+                                    logging::record_db_query_metric(
+                                        "subscriptions_lookup_by_target",
+                                        query_start,
+                                        if subscribed_people_result.is_ok() { "ok" } else { "error" },
+                                    );
+                                    let people = match subscribed_people_result {
+                                        Ok(rows) => rows.into_iter().map(|row| row.subscriber_id).collect::<Vec<String>>(),
+                                        Err(error) => {
+                                            let error = anyhow::Error::from(error);
+                                            capture_anyhow(&error);
+                                            error!(already_reported = true, ?error, timestamp=%event.ts, text=%event.text, ?slack_id, ?username, "MANUAL APOLOGY REQUIRED. AN ERROR OCCURRED WHEN FETCHING THE ROW FROM THE DATABASE.");
+                                            return
+                                        }
+                                    };
+
+                                    let text_to_send = if joining {
+                                        format!("Your friend <@{}> ({}) just joined the hackclub minecraft server!", slack_id, username)
+                                    } else {
+                                        format!("Your friend <@{}> ({}) just left the hackclub minecraft server!", slack_id, username)
+                                    };
+
+                                    let mut set = JoinSet::new();
+
+                                    if people.len() > 1 {
+                                        for person in people {
+                                            let client = client.clone();
+                                            let bot_token = bot_token.clone();
+                                            let text_to_send = text_to_send.clone();
+                                            set.spawn(
+                                                async move {
+                                                    send_dm(&client, &bot_token, &person, &text_to_send).await
+                                                }
+                                                    .bind_hub(Hub::current()),
+                                            );
+                                        }
+
+                                        while let Some(result) = set.join_next().await {
+                                            if let Ok(result) = result {
+                                                if let Err(error) = result {
+                                                    capture_anyhow(&error);
+                                                    error!(already_reported = true, ?error, "MANUAL APOLOGY REQUIRED! AN ERROR OCCURRED WHEN SENDING THE UPDATE DM");
+                                                } else {
+                                                    info!("Update DM successfully sent!");
+                                                }
+                                            }
+                                        }
+                                    } else if people.len() == 1 {
+                                        match send_dm(&client, &bot_token, &people[0], &text_to_send).await {
+                                            Ok(..) => info!("Update DM successfully sent!"),
+                                            Err(error) => {
+                                                capture_anyhow(&error);
+                                                error!(already_reported = true, ?error, "MANUAL APOLOGY REQUIRED! AN ERROR OCCURRED WHEN SENDING THE UPDATE DM");
+                                            }
                                         }
                                     }
-                                }
-                            } else if people.len() == 1 {
-                                match send_dm(&client, &bot_token, &people[0], &text_to_send).await {
-                                    Ok(..) => info!("Update DM successfully sent!"),
-                                    Err(error) => {
-                                        capture_anyhow(&error);
-                                        error!(already_reported = true, ?error, "MANUAL APOLOGY REQUIRED! AN ERROR OCCURRED WHEN SENDING THE UPDATE DM");
+                                },
+                                UsefulUsernames::Nickname => {
+                                    let text = event.text.split_ascii_whitespace().map(|part| part.to_string()).collect::<Vec<String>>();
+
+                                    let old_nick = text.first().expect("This is a deterministic message. If this has changed then that is requires immediate attention.");
+                                    let new_nick = text.last().expect("This is a deterministic message. If this has changed then that is requires immediate attention.");
+
+                                    debug!(timestamp = %event.ts, %old_nick, %new_nick, "Processing nickname change notification, looking up user by old mc username");
+
+                                    let query_start = std::time::Instant::now();
+                                    let nickname_row_result = query!(
+                                        "SELECT * FROM users WHERE $1 = ANY(mc_usernames)",
+                                        old_nick
+                                    )
+                                        .fetch_optional(&sqlx_pool)
+                                        .await;
+                                    logging::record_db_query_metric(
+                                        "users_lookup_by_mc_username_nickname",
+                                        query_start,
+                                        if nickname_row_result.is_ok() { "ok" } else { "error" },
+                                    );
+                                    let row = match nickname_row_result
+                                    {
+                                        Ok(row) => {
+                                            if let Some(row) = row {
+                                                row
+                                            } else {
+                                                debug!(timestamp=%event.ts, text=%event.text, ?old_nick, ?new_nick, "The nickname row could not be found. This is likely expected because... not everyone is in the database.");
+                                                return
+                                            }
+                                        },
+                                        Err(error) => {
+                                            let error = anyhow::Error::from(error);
+                                            capture_anyhow(&error);
+                                            error!(already_reported = true, ?error, timestamp=%event.ts, text=%event.text, ?old_nick, ?new_nick, "MANUAL INPUT REQUIRED. AN ERROR OCCURRED WHEN FETCHING THE ROW FOR NICKNAME UPDATES FROM THE DATABASE.");
+                                            return
+                                        }
+                                    };
+
+                                    let mut mc_usernames = row.mc_usernames;
+                                    mc_usernames.retain(|user| user != old_nick);
+                                    mc_usernames.push(new_nick.clone());
+
+                                    debug!(timestamp = %event.ts, %old_nick, %new_nick, slack = %row.slack_id, "Found user row, updating mc_usernames");
+
+                                    let query_start = std::time::Instant::now();
+                                    let nickname_update_result = query!("UPDATE users SET mc_usernames = $1 WHERE slack_id = $2", &mc_usernames, row.slack_id).execute(&sqlx_pool).await;
+                                    logging::record_db_query_metric(
+                                        "users_update_nickname",
+                                        query_start,
+                                        if nickname_update_result.is_ok() { "ok" } else { "error" },
+                                    );
+                                    match nickname_update_result {
+                                        Ok(..) => {
+                                            info!(slack=%row.slack_id,"Successfully updated nick from {old_nick} to {new_nick}.");
+                                            counter("nickname.update", 1)
+                                                .capture();
+                                        },
+                                        Err(e) => {
+                                            let e = anyhow::Error::from(e);
+                                            capture_anyhow(&e);
+                                            error!(already_reported = true, error=?e, timestamp=%event.ts, text=%event.text, %old_nick, %new_nick, slack=%row.slack_id, "MANUAL INPUT REQUIRED. AN ERROR OCCURRED WHEN UPDATING THE DATABASE IN THE FINAL STEP OF UPDATING A NICKNAME.")
+                                        }
                                     }
-                                }
+                                },
+                                UsefulUsernames::Irrelevant => ()
                             }
                         }
                     }
