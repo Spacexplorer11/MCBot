@@ -280,7 +280,7 @@ pub async fn send_with_retry(
 ) -> Result<Value, String> {
     for attempt in 1..=MAX_RETRY_ATTEMPTS {
         let result = async {
-            let response = client.get(url).send().await?;
+            let response = client.get(url).send().await?.error_for_status()?;
             trace!(%url, attempt, status = %response.status(), "Response received");
             response.json::<Value>().await
         }
