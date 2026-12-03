@@ -88,7 +88,7 @@ pub async fn handle_event(
                                 return StatusCode::OK.into_response()
                             }
                             let timestamp = event.ts.clone();
-                            let text = event.ts.clone();
+                            let text = event.text.clone();
                             let (hub, parent_span) = capture_task_context();
                             match state.mpsc.try_send(
                                 UpdateDMs {
@@ -103,7 +103,8 @@ pub async fn handle_event(
                                 Err(error) => {
                                     let error = anyhow::Error::from(error);
                                     capture_anyhow(&error);
-                                    error!(already_reported = true, ?error, %timestamp, %text, "MANUAL APOLOGY REQUIRED. AN ERROR OCCURRED WHEN SENDING THE UPDATE DMS TASK TO THE MPSC QUEUE")
+                                    error!(already_reported = true, ?error, %timestamp, %text, "MANUAL APOLOGY REQUIRED. AN ERROR OCCURRED WHEN SENDING THE UPDATE DMS TASK TO THE MPSC QUEUE");
+                                    return StatusCode::SERVICE_UNAVAILABLE.into_response()
                                 }
                             }
                             return StatusCode::OK.into_response()

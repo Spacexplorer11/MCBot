@@ -496,7 +496,7 @@ already_reported = true, ?error, "An error occurred fetching and building the mo
                                 UsefulUsernames::Join | UsefulUsernames::Leave => {
                                     let text = event.text.split_ascii_whitespace().map(|part| part.to_string()).collect::<Vec<String>>();
 
-                                    let username = text.first().expect("This is a deterministic message. If this has changed then that is requires immediate attention.").replace('*', "");
+                                    let username = text.first().expect("This is a deterministic message. If this has changed then that requires immediate attention.").replace('*', "");
                                     let joining = event.text.contains("joined");
 
                                     debug!(timestamp = %event.ts, %username, joining, "Processing join/leave notification, looking up subscriber's slack id");
