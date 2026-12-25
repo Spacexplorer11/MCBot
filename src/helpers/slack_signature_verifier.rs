@@ -20,7 +20,7 @@ pub async fn verify_slack_signature(
     trace!("Received request to verify signature");
     let (parts, body) = request.into_parts();
 
-    let request_bytes = match axum::body::to_bytes(body, 1024 * 16).await {
+    let request_bytes = match axum::body::to_bytes(body, 1024 * 1024).await {
         Ok(bytes) => bytes,
         Err(error) => {
             counter("slack.signature.verification", 1)
