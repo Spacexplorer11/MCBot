@@ -148,6 +148,14 @@ pub async fn handle_interactions(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
+    let (SlackInteraction::BlockActions { user, .. }
+    | SlackInteraction::ViewSubmission { user, .. }) = &interaction;
+    sentry::configure_scope(|scope| {
+        scope.set_user(Some(sentry::User {
+            id: Some(user.id.clone()),
+            ..Default::default()
+        }));
+    });
     match interaction {
         SlackInteraction::BlockActions {
             user,

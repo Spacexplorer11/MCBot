@@ -100,7 +100,12 @@ impl Drop for FinishTransactionOnDrop {
 fn main() -> io::Result<()> {
     trace!("Loading .env");
 
-    if dotenv().is_err() {
+    let dotenv_result = dotenv();
+
+    debug!("Initialising logging");
+    initialise_logging();
+
+    if dotenv_result.is_err() {
         warn!(".env file NOT LOADED");
     }
 
@@ -121,13 +126,8 @@ fn main() -> io::Result<()> {
                 }
             })
             .traces_sample_rate(1.0)
-            .auto_session_tracking(true)
-            .session_mode(sentry::SessionMode::Request)
             .in_app_include(vec!["mcbot"]),
     );
-
-    debug!("Initialising logging");
-    initialise_logging();
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
