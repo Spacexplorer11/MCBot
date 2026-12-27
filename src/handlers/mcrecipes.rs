@@ -35,9 +35,9 @@ pub async fn handle_mcrecipes(
                 }));
             });
             let user_id = if let Some(user_id) = event.user {
-                user_id.clone()
+                user_id
             } else if let Some(bot_id) = event.bot_id {
-                bot_id.clone()
+                bot_id
             } else {
                 error!(event=?event, "No user/bot id was found in this event.");
                 return StatusCode::OK.into_response();
