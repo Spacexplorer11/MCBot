@@ -28,6 +28,12 @@ pub async fn handle_mcrecipes(
         }
 
         SlackPayload::EventCallback { event } => {
+            sentry::configure_scope(|scope| {
+                scope.set_user(event.user.clone().map(|id| sentry::User {
+                    id: Some(id),
+                    ..Default::default()
+                }));
+            });
             let user_id = if let Some(user_id) = event.user {
                 user_id.clone()
             } else if let Some(bot_id) = event.bot_id {
