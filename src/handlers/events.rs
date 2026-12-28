@@ -74,6 +74,12 @@ pub async fn handle_event(
         }
 
         SlackPayload::EventCallback { event } => {
+            sentry::configure_scope(|scope| {
+                scope.set_user(event.user.clone().map(|id| sentry::User {
+                    id: Some(id),
+                    ..Default::default()
+                }));
+            });
             counter("slack.event", 1)
                 .attribute("type", "event_callback")
                 .attribute("subtype", format!("{:?}", event.event_type))

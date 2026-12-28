@@ -30,6 +30,12 @@ pub async fn handle_command(
     Form(payload): Form<SlackSlashCommand>,
 ) -> Response {
     trace!("Received command at /slack/commands");
+    sentry::configure_scope(|scope| {
+        scope.set_user(Some(sentry::User {
+            id: Some(payload.user_id.clone()),
+            ..Default::default()
+        }));
+    });
     counter("slack.command", 1)
         .attribute("command", payload.command.as_str())
         .capture();
